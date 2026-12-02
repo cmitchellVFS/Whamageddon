@@ -402,18 +402,52 @@
     document.getElementById("source").textContent = sourceNote;
   }
 
-  render(SNAPSHOT, "Roll as recorded on 2 December 2026.");
+  // ---- Loading and the daily midnight refresh -------------------------
+  var current = SNAPSHOT;
+  var currentNote = "Roll as recorded on 2 December 2026.";
+  var renderedOn = "";   // local date of the last refresh, e.g. "2026-12-02"
 
-  if (window.fetch) {
+  function localDateKey(d) { return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate(); }
+
+  // Fetch the sheet and redraw. Also redraws with the data already held, so
+  // the "today" mark and greyed-out days move on even if the sheet can't be read.
+  function refresh() {
+    renderedOn = localDateKey(new Date());
+    render(current, currentNote);
+    if (!window.fetch) return;
     fetch(SHEET_CSV, { cache: "no-store" })
       .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
       .then(function (csv) {
-        var data = fromSheet(csv);
+        current = fromSheet(csv);
         var stamp = new Date().toLocaleString(undefined, { day: "numeric", month: "long", hour: "numeric", minute: "2-digit" });
-        render(data, "Roll read from the Whamageddon sheet, " + stamp + ".");
+        currentNote = "Roll read from the Whamageddon sheet, " + stamp + ". Refreshes at midnight.";
+        render(current, currentNote);
       })
-      .catch(function () { /* keep the snapshot */ });
+      .catch(function () { /* keep what we have */ });
   }
+
+  // Refresh just after the next local midnight, then again each night.
+  var midnightTimer = null;
+  function scheduleMidnight() {
+    if (midnightTimer) clearTimeout(midnightTimer);
+    var now = new Date();
+    var next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5); // 00:00:05
+    midnightTimer = setTimeout(function () { refresh(); scheduleMidnight(); }, next - now);
+  }
+
+  // Browsers pause timers in background tabs and while a computer sleeps, so
+  // also catch up whenever the page comes back into view on a new day.
+  function catchUp() {
+    if (document.visibilityState !== "hidden" && localDateKey(new Date()) !== renderedOn) {
+      refresh();
+      scheduleMidnight();
+    }
+  }
+  document.addEventListener("visibilitychange", catchUp);
+  window.addEventListener("focus", catchUp);
+
+  refresh();
+  scheduleMidnight();
 })();
 </script>
 </body>
