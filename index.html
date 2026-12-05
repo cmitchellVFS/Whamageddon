@@ -217,7 +217,7 @@
       <p class="dedication engraved">To those who heard the opening bars of &ldquo;Last Christmas&rdquo;, and answered the call.</p>
       <div class="rule" aria-hidden="true"><span>✠</span></div>
       <div class="tally engraved" aria-live="polite">
-        <div class="fallen"><b id="count-fallen">2</b>Fallen</div>
+        <div class="fallen"><b id="count-fallen">5</b>Fallen</div>
         <div><b id="count-standing">51</b>Still Standing</div>
       </div>
     </header>
@@ -243,22 +243,22 @@
   // The page tries the live Google Sheet first; if that can't be reached
   // (offline, sheet not shared), it uses this snapshot instead.
   var SHEET_ID = "1mk9EjKp8B7Rx_BB4hOmnLbaBmbASaTmF_Gp2Q0-Kv_4";
-  var SHEET_CSV = "https://docs.google.com/spreadsheets/d/" + SHEET_ID + "/gviz/tq?tqx=out:csv";
+  // headers=1 matters: without it Google guesses how many rows are headers,
+  // and the rules text in column E makes it swallow the first ~20 players.
+  var SHEET_CSV = "https://docs.google.com/spreadsheets/d/" + SHEET_ID + "/gviz/tq?tqx=out:csv&headers=1&gid=0";
+  var REFRESH_MS = 60 * 1000;   // re-read the sheet every minute while the page is open
   var YEAR = 2026;
 
-  // Snapshot of the sheet (2 December 2026).
+  // Snapshot of the sheet (5 December 2026), used only if the sheet can't be read.
   var SNAPSHOT = {
     fallen: [
+      { name: "Kassidy Meding", date: "December 2nd", how: "A friend had it playing on an instagram story" },
       { name: "Rodrigo Magana Varela", date: "December 1st", how: "My sister sent me a reel with last christmas on it" },
-      { name: "Kassidy Meding", date: "December 2nd", how: "A friend had it playing on an instagram story" }
+      { name: "Yael Enríquez", date: "Dec 4", how: "Facebook reel of tokyo godfathers with last christmas in the background" },
+      { name: "Daniel Podilsky", date: "Dec 2nd", how: "doomscrolling after exercising" },
+      { name: "Julia Ziebart", date: "Dec 3rd", how: "Whammed by a short, proving that longform is better" }
     ],
     standing: 51
-  };
-
-  // Memorial inscriptions, by name. Anyone without one gets their own words from the sheet.
-  var EPITAPHS = {
-    "rodrigo magana varela": "Reeled in by his sister, then reeled out to nothingness",
-    "kassidy meding": "Betrayed by a friend on social media"
   };
 
   // ---- Helpers ---------------------------------------------------------
@@ -363,8 +363,7 @@
         people.forEach(function (p) {
           var wrap = el("div", "entry");
           wrap.appendChild(el("div", "fallen-name engraved", p.name));
-          var words = EPITAPHS[p.name.trim().toLowerCase()] || p.how;
-          if (words) wrap.appendChild(el("div", "epitaph engraved", words));
+          if (p.how) wrap.appendChild(el("div", "epitaph engraved", p.how));
           entries.appendChild(wrap);
         });
       } else if (future) {
@@ -389,8 +388,7 @@
       undated.forEach(function (p) {
         var wrap = el("div", "entry");
         wrap.appendChild(el("div", "fallen-name engraved", p.name));
-        var words = EPITAPHS[p.name.trim().toLowerCase()] || p.how;
-        if (words) wrap.appendChild(el("div", "epitaph engraved", words));
+        if (p.how) wrap.appendChild(el("div", "epitaph engraved", p.how));
         ent.appendChild(wrap);
       });
       li2.appendChild(ent);
@@ -402,52 +400,44 @@
     document.getElementById("source").textContent = sourceNote;
   }
 
-  // ---- Loading and the daily midnight refresh -------------------------
+  // ---- Loading and live refresh ----------------------------------------
   var current = SNAPSHOT;
-  var currentNote = "Roll as recorded on 2 December 2026.";
-  var renderedOn = "";   // local date of the last refresh, e.g. "2026-12-02"
+  var currentNote = "Roll as recorded on 5 December 2026 (the live sheet could not be read).";
+  var lastFetch = 0;
+  var inFlight = false;
 
-  function localDateKey(d) { return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate(); }
-
-  // Fetch the sheet and redraw. Also redraws with the data already held, so
-  // the "today" mark and greyed-out days move on even if the sheet can't be read.
+  // Fetch the sheet and redraw. Always redraws, so the "today" mark and
+  // greyed-out days move on even if the sheet can't be read.
   function refresh() {
-    renderedOn = localDateKey(new Date());
-    render(current, currentNote);
-    if (!window.fetch) return;
-    fetch(SHEET_CSV, { cache: "no-store" })
+    if (inFlight || !window.fetch) { render(current, currentNote); return; }
+    inFlight = true;
+    lastFetch = Date.now();
+    // The extra query value stops any cache between here and Google serving a stale copy.
+    fetch(SHEET_CSV + "&_=" + lastFetch, { cache: "no-store" })
       .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
       .then(function (csv) {
         current = fromSheet(csv);
         var stamp = new Date().toLocaleString(undefined, { day: "numeric", month: "long", hour: "numeric", minute: "2-digit" });
-        currentNote = "Roll read from the Whamageddon sheet, " + stamp + ". Refreshes at midnight.";
-        render(current, currentNote);
+        currentNote = "Roll read from the Whamageddon sheet, " + stamp + ". Updates automatically.";
       })
-      .catch(function () { /* keep what we have */ });
+      .catch(function () { /* keep what we have */ })
+      .then(function () { inFlight = false; render(current, currentNote); });
   }
 
-  // Refresh just after the next local midnight, then again each night.
-  var midnightTimer = null;
-  function scheduleMidnight() {
-    if (midnightTimer) clearTimeout(midnightTimer);
-    var now = new Date();
-    var next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5); // 00:00:05
-    midnightTimer = setTimeout(function () { refresh(); scheduleMidnight(); }, next - now);
-  }
+  // Poll while the page is visible. Browsers throttle timers in background
+  // tabs, so also refresh straight away when the page comes back into view.
+  setInterval(function () {
+    if (document.visibilityState !== "hidden") refresh();
+  }, REFRESH_MS);
 
-  // Browsers pause timers in background tabs and while a computer sleeps, so
-  // also catch up whenever the page comes back into view on a new day.
   function catchUp() {
-    if (document.visibilityState !== "hidden" && localDateKey(new Date()) !== renderedOn) {
-      refresh();
-      scheduleMidnight();
-    }
+    if (document.visibilityState !== "hidden" && Date.now() - lastFetch > 10 * 1000) refresh();
   }
   document.addEventListener("visibilitychange", catchUp);
   window.addEventListener("focus", catchUp);
 
+  render(current, "Reading the roll\u2026");
   refresh();
-  scheduleMidnight();
 })();
 </script>
 </body>
